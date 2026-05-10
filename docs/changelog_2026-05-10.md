@@ -1,6 +1,6 @@
 # Changelog — 2026-05-10 迭代
 
-## Batch 1: 安全功能 + Bug 修复 (已提交 db844ef)
+## Commit 1: `db844ef` — 安全功能 + Bug 修复 + Bilingual UI
 
 ### Task 1: Config I/O 提取
 - 新建 `app/config_io.py`，从 `app/gui.py` 提取 `load_config`/`save_config`
@@ -36,7 +36,7 @@
 
 ---
 
-## Batch 2: Toggle 按钮 + 响应式布局 (未提交)
+## Commit 2: `7fe760c` — Toggle 按钮 + 响应式布局 + 文档
 
 ### 1. Toggle 按钮颜色反馈
 - `SIEMENS_STYLE` 中为 `#successBtn[checkable="true"]` 和 `#primaryBtn[checkable="true"]` 添加 `:checked` 样式
@@ -63,24 +63,38 @@
 - 手动控制页和向量场页包裹 `QScrollArea`
 - 添加 `QScrollArea` 到 imports
 
-### Bug 修复 (Code Review 发现)
+### 7. 数据刷新完善
+- 切换输出/锁定零场后立即更新 Step 2 所有字段
+- 设置零偏后立即更新 Step 2 零偏显示
+- `_on_current_changed` 统一调用 `_update_step2_fields` + `_sync_axis_button_states`
+
+### 8. Bug 修复 (Code Review 发现)
 - `_toggle_axis_output`/`_toggle_axis_lock_zero`: 操作失败时也调用 `_sync_axis_button_states`
 - 防止按钮状态与硬件状态不一致
+
+### 9. 文档
+- 新建 `docs/` 目录
+- `docs/changelog_2026-05-10.md`: 迭代 changelog
+- `docs/review_checklist.md`: 可复用 code review checklist
+- `docs/lessons_learned.md`: 经验教训
 
 ---
 
 ## 涉及文件
 
-| 文件 | 操作 |
-|------|------|
-| `app/config_io.py` | 新建 |
-| `app/debug_export.py` | 新建 |
-| `CLAUDE.md` | 新建 |
-| `app/gui.py` | 大量修改 |
-| `config.xml` | 扩展 Idn 属性 |
-| `core/field_controller.py` | 新增方法 |
-| `instruments/magnet_coil.py` | 新增方法 |
-| `tests/test_hardware_core.py` | import 路径更新 |
+| 文件 | 操作 | Commit |
+|------|------|--------|
+| `app/config_io.py` | 新建 | db844ef |
+| `app/debug_export.py` | 新建 | db844ef |
+| `CLAUDE.md` | 新建 | db844ef |
+| `app/gui.py` | 大量修改 | db844ef, 7fe760c |
+| `config.xml` | 扩展 Idn 属性 + 设备绑定 | db844ef, 7fe760c |
+| `core/field_controller.py` | 新增方法 | db844ef |
+| `instruments/magnet_coil.py` | 新增方法 | db844ef |
+| `tests/test_hardware_core.py` | import 路径更新 | db844ef |
+| `docs/changelog_2026-05-10.md` | 新建 | 7fe760c |
+| `docs/review_checklist.md` | 新建 | 7fe760c |
+| `docs/lessons_learned.md` | 新建 | 7fe760c |
 
 ## 测试状态
 
