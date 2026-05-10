@@ -1,9 +1,9 @@
 <?xml version='1.0' encoding='utf-8'?>
 <Root>
   <Commports>
-    <PortX Port="COM15" BaudRate="9600" />
-    <PortY Port="COM16" BaudRate="9600" />
-    <PortZ Port="COM17" BaudRate="9600" />
+    <PortX Port="COM15" BaudRate="9600" Idn="" />
+    <PortY Port="COM16" BaudRate="9600" Idn="" />
+    <PortZ Port="COM17" BaudRate="9600" Idn="" />
   </Commports>
   <DataSaveDir>./data</DataSaveDir>
   <PollIntervalMs>500</PollIntervalMs>

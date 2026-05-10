@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Optional
+from typing import Callable, Optional
 
 try:
     import serial
@@ -24,6 +24,7 @@ class MagnetCoilController:
         self._output_on: bool = False
         self._current_lock = threading.Lock()
         self._cached_current: float = 0.0  # last polled value
+        self._raw_log_cb: Optional[Callable[[str, str, bytes], None]] = None
 
     # -- properties ----------------------------------------------------------
 
@@ -72,6 +73,9 @@ class MagnetCoilController:
         with self._current_lock:
             self._cached_current = ma
 
+    def set_raw_log_callback(self, cb: Optional[Callable[[str, str, bytes], None]]) -> None:
+        self._raw_log_cb = cb
+
     # -- connection ----------------------------------------------------------
 
     def connect(self, port: str, baudrate: int = 9600, timeout: float = 0.1) -> str:
@@ -113,8 +117,14 @@ class MagnetCoilController:
     def exchange(self, command: str, timeout: float = 0.1) -> str:
         if self._serial is None or not self._serial.is_open:
             raise ConnectionError(f"[{self._axis}] 串口未连接")
-        self._serial.write((command + "\n").encode("ascii"))
+        tx_data = (command + "\n").encode("ascii")
+        self._serial.write(tx_data)
         self._serial.flush()
+        if self._raw_log_cb:
+            try:
+                self._raw_log_cb(self._axis, "TX", tx_data)
+            except Exception:
+                pass
         time.sleep(0.02)
         old_timeout = self._serial.timeout
         self._serial.timeout = timeout
@@ -122,6 +132,11 @@ class MagnetCoilController:
             raw = self._serial.readline()
         finally:
             self._serial.timeout = old_timeout
+        if self._raw_log_cb:
+            try:
+                self._raw_log_cb(self._axis, "RX", raw)
+            except Exception:
+                pass
         return raw.decode("ascii", errors="replace").strip()
 
     # -- SCPI commands -------------------------------------------------------
@@ -146,6 +161,10 @@ class MagnetCoilController:
     def set_output(self, on: bool) -> None:
         self.exchange(f"OUTP {1 if on else 0}")
         self._output_on = on
+
+    def get_output_state(self) -> bool:
+        resp = self.exchange("OUTP?")
+        return resp.strip() == "1"
 
     def set_voltage(self, v: float = 75.0) -> None:
         self.exchange(f"VOLT {v:.0f}")

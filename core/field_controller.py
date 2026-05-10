@@ -134,6 +134,33 @@ class FieldController(QObject):
                 pass
         return results
 
+    @staticmethod
+    def match_devices_to_axes(
+        detected: List[Dict[str, str]],
+        bindings: Dict[str, str],
+    ) -> Dict[str, Optional[str]]:
+        """Match detected devices to axes using stored IDN bindings.
+
+        Returns {axis: port} for matched axes, {axis: None} for unmatched.
+        If all bindings are empty, falls back to index-based assignment.
+        """
+        result: Dict[str, Optional[str]] = {a: None for a in AXES}
+        # Check if any bindings exist
+        has_bindings = any(bindings.get(a, "") for a in AXES)
+        if not has_bindings:
+            # Fallback: index-based assignment
+            for i, axis in enumerate(AXES):
+                if i < len(detected):
+                    result[axis] = detected[i]["port"]
+            return result
+        # Match by IDN
+        idn_to_port = {d["idn"]: d["port"] for d in detected}
+        for axis in AXES:
+            bound_idn = bindings.get(axis, "")
+            if bound_idn and bound_idn in idn_to_port:
+                result[axis] = idn_to_port[bound_idn]
+        return result
+
     # -- field operations ----------------------------------------------------
 
     def set_field(self, axis: str, nT: float) -> bool:
@@ -251,6 +278,26 @@ class FieldController(QObject):
         for axis in AXES:
             if self.is_connected(axis):
                 self.set_output(axis, False)
+
+    def set_serial_log_callback(self, callback) -> None:
+        for ctrl in self._controllers.values():
+            ctrl.set_raw_log_callback(callback)
+
+    def verify_emergency_stop(self) -> Dict[str, Dict[str, object]]:
+        """Read back output state and current from all connected axes."""
+        results: Dict[str, Dict[str, object]] = {}
+        for axis in AXES:
+            if not self.is_connected(axis):
+                continue
+            ctrl = self._controllers[axis]
+            try:
+                output_on = ctrl.get_output_state()
+                current_ma = ctrl.get_current()
+                ok = (not output_on) and current_ma < 1.0
+                results[axis] = {"output_on": output_on, "current_mA": current_ma, "ok": ok}
+            except Exception as exc:
+                results[axis] = {"output_on": True, "current_mA": -1.0, "ok": False, "error": str(exc)}
+        return results
 
     def get_status(self, axis: str) -> dict:
         ctrl = self._controllers[axis]

@@ -52,82 +52,12 @@ try:
 except ImportError:
     serial = None  # type: ignore[assignment]
 
+from app.config_io import DEFAULT_CONFIG_PATH, load_config, save_config
 from core.field_controller import AXES, FieldController
 from core.presets import FieldPreset, PresetManager
 from core.sequence_engine import FieldSequence, FieldStep, SequenceEngine
 from core.vector_field import CartesianField, SphericalField, cartesian_to_spherical, spherical_to_cartesian
 from data.recorder import MagnetFieldRecorder
-
-DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config.xml"
-
-
-# ---------------------------------------------------------------------------
-# Config I/O (para.xml compatible)
-# ---------------------------------------------------------------------------
-
-def load_config(path: Path = DEFAULT_CONFIG_PATH) -> dict:
-    cfg: Dict[str, object] = {
-        "ports": {"X": "", "Y": "", "Z": ""},
-        "baudrate": 9600,
-        "coil_constant": {"X": 143.26, "Y": 141.77, "Z": 156.15},
-        "zero_offset": {"X": 0.0, "Y": 0.0, "Z": 0.0},
-        "data_save_dir": "./data",
-        "poll_interval_ms": 500,
-    }
-    try:
-        tree = ET.parse(path)
-        root = tree.getroot()
-        ports = root.find("Commports")
-        if ports is not None:
-            for axis in AXES:
-                node = ports.find(f"Port{axis}")
-                if node is not None:
-                    cfg["ports"][axis] = node.get("Port", cfg["ports"][axis])  # type: ignore[index]
-                    cfg["baudrate"] = int(node.get("BaudRate", cfg["baudrate"]))  # type: ignore[arg-type]
-        cc = root.find("CoilConstant")
-        if cc is not None:
-            for axis in AXES:
-                val = cc.get(axis)
-                if val is not None:
-                    cfg["coil_constant"][axis] = float(val)  # type: ignore[index]
-        zo = root.find("ZeroOffset")
-        if zo is not None:
-            for axis in AXES:
-                val = zo.get(axis)
-                if val is not None:
-                    cfg["zero_offset"][axis] = float(val)  # type: ignore[index]
-        dsd = root.find("DataSaveDir")
-        if dsd is not None and dsd.text:
-            cfg["data_save_dir"] = dsd.text
-        poll = root.find("PollIntervalMs")
-        if poll is not None and poll.text:
-            cfg["poll_interval_ms"] = max(100, min(5000, int(float(poll.text))))
-    except Exception:
-        pass
-    return cfg
-
-
-def save_config(cfg: dict, path: Path = DEFAULT_CONFIG_PATH) -> None:
-    root = ET.Element("Root")
-    ports_el = ET.SubElement(root, "Commports")
-    for axis in AXES:
-        pe = ET.SubElement(ports_el, f"Port{axis}")
-        pe.set("Port", cfg["ports"][axis])  # type: ignore[index]
-        pe.set("BaudRate", str(cfg["baudrate"]))
-    dsd = ET.SubElement(root, "DataSaveDir")
-    dsd.text = str(cfg["data_save_dir"])
-    poll = ET.SubElement(root, "PollIntervalMs")
-    poll.text = str(int(cfg.get("poll_interval_ms", 500)))
-    cc = ET.SubElement(root, "CoilConstant")
-    for axis in AXES:
-        cc.set(axis, f"{cfg['coil_constant'][axis]:.2f}")  # type: ignore[index]
-    zo = ET.SubElement(root, "ZeroOffset")
-    for axis in AXES:
-        zo.set(axis, f"{cfg['zero_offset'][axis]:.5f}")  # type: ignore[index]
-    tree = ET.ElementTree(root)
-    ET.indent(tree, space="  ")
-    tree.write(path, encoding="utf-8", xml_declaration=True)
-
 
 # ---------------------------------------------------------------------------
 # Siemens-style industrial stylesheet
@@ -384,6 +314,7 @@ class MagnetFieldControlGUI(QMainWindow):
         # core
         self._fc = FieldController(self)
         self._fc.set_poll_interval_ms(int(self._cfg.get("poll_interval_ms", 500)))
+        self._fc.set_serial_log_callback(self._on_serial_raw)
         self._seq_engine = SequenceEngine(self._fc, self)
         self._recorder = MagnetFieldRecorder()
         self._preset_mgr = PresetManager()
@@ -464,31 +395,37 @@ class MagnetFieldControlGUI(QMainWindow):
         tb.setMovable(False)
         self.addToolBar(tb)
 
-        scan_btn = QPushButton("扫描串口 / Scan")
+        scan_btn = QPushButton("扫描 / Scan")
         scan_btn.clicked.connect(self._scan_ports)
         tb.addWidget(scan_btn)
 
-        conn_all_btn = QPushButton("全部连接 / Connect All")
+        conn_all_btn = QPushButton("连接 / Connect")
         conn_all_btn.setObjectName("primaryBtn")
         conn_all_btn.clicked.connect(self._connect_all)
         tb.addWidget(conn_all_btn)
 
-        disconn_all_btn = QPushButton("全部断开 / Disconnect All")
+        disconn_all_btn = QPushButton("断开 / Disconnect")
         disconn_all_btn.clicked.connect(self._disconnect_all)
         tb.addWidget(disconn_all_btn)
 
         tb.addSeparator()
 
-        estop_btn = QPushButton("紧急停止 / E-Stop")
+        estop_btn = QPushButton("急停 / E-Stop")
         estop_btn.setObjectName("dangerBtn")
         estop_btn.clicked.connect(self._emergency_stop)
         tb.addWidget(estop_btn)
 
         tb.addSeparator()
 
-        check_btn = QPushButton("硬件自检 / Self-Test")
+        check_btn = QPushButton("自检 / Self-Test")
         check_btn.clicked.connect(self._check_hardware)
         tb.addWidget(check_btn)
+
+        tb.addSeparator()
+
+        export_btn = QPushButton("导出 / Export")
+        export_btn.clicked.connect(self._export_debug_package)
+        tb.addWidget(export_btn)
 
     # -----------------------------------------------------------------------
     # Central: left nav tree + right stacked pages
@@ -500,7 +437,8 @@ class MagnetFieldControlGUI(QMainWindow):
         # left: navigation tree
         self._nav = QTreeWidget()
         self._nav.setHeaderHidden(True)
-        self._nav.setFixedWidth(180)
+        self._nav.setMinimumWidth(200)
+        self._nav.setMaximumWidth(260)
         nav_items = [
             ("连接配置 / Connection", 0),
             ("手动控制 / Manual Control", 1),
@@ -509,6 +447,7 @@ class MagnetFieldControlGUI(QMainWindow):
             ("参数设置 / Settings", 4),
             ("数据记录 / Data Log", 5),
             ("日志 / Log", 6),
+            ("串口日志 / Serial Log", 7),
         ]
         for label, idx in nav_items:
             item = QTreeWidgetItem([label])
@@ -526,6 +465,7 @@ class MagnetFieldControlGUI(QMainWindow):
         self._stack.addWidget(self._build_settings_page())
         self._stack.addWidget(self._build_record_page())
         self._stack.addWidget(self._build_log_page())
+        self._stack.addWidget(self._build_serial_log_page())
         splitter.addWidget(self._stack)
 
         splitter.setStretchFactor(0, 0)
@@ -605,7 +545,7 @@ class MagnetFieldControlGUI(QMainWindow):
             led.setProperty("on", "false")
             grid.addWidget(led, row, 3, alignment=Qt.AlignCenter)
 
-            btn = QPushButton("连接 / Connect")
+            btn = QPushButton("连接\nConnect")
             btn.setObjectName("primaryBtn")
             btn.clicked.connect(lambda _, a=axis: self._toggle_connect(a))
             grid.addWidget(btn, row, 4)
@@ -616,11 +556,11 @@ class MagnetFieldControlGUI(QMainWindow):
 
         layout.addWidget(group)
 
-        scan_btn = QPushButton("扫描串口 / Scan Ports")
+        scan_btn = QPushButton("扫描串口\nScan Ports")
         scan_btn.clicked.connect(self._scan_ports)
         layout.addWidget(scan_btn)
 
-        detect_btn = QPushButton("自动检测设备 / Auto Detect Devices")
+        detect_btn = QPushButton("自动检测设备\nAuto Detect Devices")
         detect_btn.setObjectName("primaryBtn")
         detect_btn.clicked.connect(self._auto_detect_devices)
         layout.addWidget(detect_btn)
@@ -660,7 +600,7 @@ class MagnetFieldControlGUI(QMainWindow):
         zg = QGridLayout(zero_group)
         self._zero_widgets: Dict[str, dict] = {}
         for row, axis in enumerate(AXES):
-            zg.addWidget(QLabel(f"{axis}轴 零偏电流 / Zero Offset:"), row, 0)
+            zg.addWidget(QLabel(f"{axis}轴 零偏电流\nZero Offset:"), row, 0)
             zero_edit = QLineEdit(f"{self._cfg['zero_offset'][axis]:.5f}")  # type: ignore[index]
             zero_edit.setValidator(QDoubleValidator(-99999, 99999, 5))
             zero_edit.setMaximumWidth(140)
@@ -672,12 +612,12 @@ class MagnetFieldControlGUI(QMainWindow):
             self._zero_widgets[axis] = {"edit": zero_edit}
 
         ctrl_row = QHBoxLayout()
-        out_all_btn = QPushButton("开启全部输出 / All Output ON")
+        out_all_btn = QPushButton("开启全部输出\nAll Output ON")
         out_all_btn.setObjectName("successBtn")
         out_all_btn.clicked.connect(self._all_output_on)
         ctrl_row.addWidget(out_all_btn)
 
-        lock_all_btn = QPushButton("锁定全部零场 / Lock All Zero")
+        lock_all_btn = QPushButton("锁定全部零场\nLock All Zero")
         lock_all_btn.setObjectName("primaryBtn")
         lock_all_btn.setCheckable(True)
         lock_all_btn.toggled.connect(self._all_lock_zero)
@@ -702,10 +642,10 @@ class MagnetFieldControlGUI(QMainWindow):
         field_group = QGroupBox("步骤2: 复现磁场 / Step 2: Reproduce Field")
         fg = QGridLayout(field_group)
         fg.addWidget(QLabel(""), 0, 0)  # spacer
-        fg.addWidget(QLabel("目标磁场 / Target (nT)"), 0, 1)
-        fg.addWidget(QLabel("目标复现电流 / Recur (mA)"), 0, 2)
-        fg.addWidget(QLabel("回读总电流 / Readback (mA)"), 0, 3)
-        fg.addWidget(QLabel("回读估算磁场 / Estimated (nT)"), 0, 4)
+        fg.addWidget(QLabel("目标磁场\nTarget (nT)"), 0, 1)
+        fg.addWidget(QLabel("复现电流\nRecur (mA)"), 0, 2)
+        fg.addWidget(QLabel("回读电流\nReadback (mA)"), 0, 3)
+        fg.addWidget(QLabel("估算磁场\nEstimated (nT)"), 0, 4)
         fg.addWidget(QLabel(""), 0, 5)
 
         self._field_widgets: Dict[str, dict] = {}
@@ -772,17 +712,17 @@ class MagnetFieldControlGUI(QMainWindow):
         load_preset_btn.clicked.connect(self._load_preset)
         pg.addWidget(load_preset_btn)
 
-        save_preset_btn = QPushButton("保存当前 / Save")
+        save_preset_btn = QPushButton("保存 / Save")
         save_preset_btn.clicked.connect(self._save_preset)
         pg.addWidget(save_preset_btn)
 
-        del_preset_btn = QPushButton("删除 / Delete")
+        del_preset_btn = QPushButton("删除 / Del")
         del_preset_btn.clicked.connect(self._delete_preset)
         pg.addWidget(del_preset_btn)
 
         pg.addStretch()
 
-        zero_field_btn = QPushButton("设为零场 / Zero Field")
+        zero_field_btn = QPushButton("零场 / Zero")
         zero_field_btn.clicked.connect(self._set_all_zero_field)
         pg.addWidget(zero_field_btn)
         layout.addWidget(preset_group)
@@ -805,18 +745,18 @@ class MagnetFieldControlGUI(QMainWindow):
         # sequence table
         self._seq_table = QTableWidget(0, 8)
         self._seq_table.setHorizontalHeaderLabels([
-            "步骤名 / Step", "X (nT)", "Y (nT)", "Z (nT)",
-            "保持 / Hold (s)", "建立 / Settle (s)", "触发 / Trigger", "延时 / Delay (s)"
+            "步骤名\nStep", "X (nT)", "Y (nT)", "Z (nT)",
+            "保持/s\nHold", "建立/s\nSettle", "触发\nTrigger", "延时/s\nDelay"
         ])
         self._seq_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         layout.addWidget(self._seq_table)
 
         # edit buttons
         edit_row = QHBoxLayout()
-        add_btn = QPushButton("添加步骤 / Add Step")
+        add_btn = QPushButton("添加 / Add")
         add_btn.clicked.connect(self._seq_add_step)
         edit_row.addWidget(add_btn)
-        del_btn = QPushButton("删除步骤 / Delete Step")
+        del_btn = QPushButton("删除 / Del")
         del_btn.clicked.connect(self._seq_del_step)
         edit_row.addWidget(del_btn)
         up_btn = QPushButton("上移 / Up")
@@ -848,10 +788,10 @@ class MagnetFieldControlGUI(QMainWindow):
 
         # file operations
         file_row = QHBoxLayout()
-        load_btn = QPushButton("加载序列 / Load")
+        load_btn = QPushButton("加载 / Load")
         load_btn.clicked.connect(self._load_sequence_file)
         file_row.addWidget(load_btn)
-        save_btn = QPushButton("保存序列 / Save")
+        save_btn = QPushButton("保存 / Save")
         save_btn.clicked.connect(self._save_sequence_file)
         file_row.addWidget(save_btn)
         file_row.addStretch()
@@ -886,6 +826,8 @@ class MagnetFieldControlGUI(QMainWindow):
 
         eg.addStretch()
 
+        eg.addStretch()
+
         self._seq_progress = QProgressBar()
         self._seq_progress.setFormat("步骤 / Step %v / %m")
         self._seq_progress.setMaximumWidth(300)
@@ -917,19 +859,19 @@ class MagnetFieldControlGUI(QMainWindow):
 
         self._setting_widgets: Dict[str, dict] = {}
         for axis in AXES:
-            grid.addWidget(QLabel(f"{axis}轴 线圈常数 / Coil Constant (nT/mA):"), row, 0)
+            grid.addWidget(QLabel(f"{axis}轴 线圈常数\nCoil Constant (nT/mA):"), row, 0)
             cc_edit = QLineEdit(f"{self._cfg['coil_constant'][axis]:.2f}")  # type: ignore[index]
             cc_edit.setValidator(QDoubleValidator(0, 99999, 2))
             grid.addWidget(cc_edit, row, 1)
             row += 1
 
-            grid.addWidget(QLabel(f"{axis}轴 零偏电流 / Zero Offset (mA):"), row, 0)
+            grid.addWidget(QLabel(f"{axis}轴 零偏电流\nZero Offset (mA):"), row, 0)
             zo_edit = QLineEdit(f"{self._cfg['zero_offset'][axis]:.5f}")  # type: ignore[index]
             zo_edit.setValidator(QDoubleValidator(-99999, 99999, 5))
             grid.addWidget(zo_edit, row, 1)
             row += 1
 
-            grid.addWidget(QLabel(f"{axis}轴 电压 / Voltage (V):"), row, 0)
+            grid.addWidget(QLabel(f"{axis}轴 电压\nVoltage (V):"), row, 0)
             volt_edit = QLineEdit("75")
             volt_edit.setValidator(QDoubleValidator(0, 999, 0))
             grid.addWidget(volt_edit, row, 1)
@@ -937,17 +879,17 @@ class MagnetFieldControlGUI(QMainWindow):
 
             self._setting_widgets[axis] = {"cc": cc_edit, "zo": zo_edit, "volt": volt_edit}
 
-        grid.addWidget(QLabel("数据保存目录 / Save Dir:"), row, 0)
+        grid.addWidget(QLabel("数据保存目录\nSave Dir:"), row, 0)
         dir_row = QHBoxLayout()
         self._dir_edit = QLineEdit(str(self._cfg["data_save_dir"]))
         dir_row.addWidget(self._dir_edit)
-        browse_btn = QPushButton("浏览... / Browse...")
+        browse_btn = QPushButton("浏览 / Browse")
         browse_btn.clicked.connect(self._browse_save_dir)
         dir_row.addWidget(browse_btn)
         grid.addLayout(dir_row, row, 1)
         row += 1
 
-        grid.addWidget(QLabel("轮询间隔 / Poll Interval (ms):"), row, 0)
+        grid.addWidget(QLabel("轮询间隔\nPoll Interval (ms):"), row, 0)
         self._poll_interval_spin = QSpinBox()
         self._poll_interval_spin.setRange(100, 5000)
         self._poll_interval_spin.setValue(int(self._cfg.get("poll_interval_ms", 500)))
@@ -956,7 +898,7 @@ class MagnetFieldControlGUI(QMainWindow):
         grid.addWidget(self._poll_interval_spin, row, 1)
         row += 1
 
-        save_btn = QPushButton("保存配置 / Save Config")
+        save_btn = QPushButton("保存配置\nSave Config")
         save_btn.setObjectName("primaryBtn")
         save_btn.clicked.connect(self._save_config)
         grid.addWidget(save_btn, row, 0, 1, 2)
@@ -990,7 +932,7 @@ class MagnetFieldControlGUI(QMainWindow):
         self._record_interval_combo.setCurrentText("1000")
         grid.addWidget(self._record_interval_combo, 1, 1)
 
-        self._record_btn = QPushButton("开始记录 / Start Recording")
+        self._record_btn = QPushButton("开始记录\nStart Recording")
         self._record_btn.setObjectName("successBtn")
         self._record_btn.clicked.connect(self._toggle_recording)
         grid.addWidget(self._record_btn, 2, 0, 1, 2)
@@ -1024,11 +966,41 @@ class MagnetFieldControlGUI(QMainWindow):
         self._log_text.setReadOnly(True)
         layout.addWidget(self._log_text)
 
-        clear_btn = QPushButton("清空日志 / Clear Log")
+        clear_btn = QPushButton("清空日志\nClear Log")
         clear_btn.clicked.connect(self._log_text.clear)
         layout.addWidget(clear_btn)
 
         return page
+
+    def _build_serial_log_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+
+        title = QLabel("串口通信日志\nSerial Communication Log")
+        title.setObjectName("sectionTitle")
+        layout.addWidget(title)
+
+        self._serial_log_text = QTextEdit()
+        self._serial_log_text.setReadOnly(True)
+        self._serial_log_text.setFont(QFont("Consolas", 9))
+        layout.addWidget(self._serial_log_text)
+
+        clear_btn = QPushButton("清空串口日志\nClear Serial Log")
+        clear_btn.clicked.connect(self._serial_log_text.clear)
+        layout.addWidget(clear_btn)
+
+        return page
+
+    def _on_serial_raw(self, axis: str, direction: str, data: bytes) -> None:
+        ts = datetime.datetime.now().strftime("%H:%M:%S.%f")[:-3]
+        text = data.decode("ascii", errors="replace").strip()
+        self._serial_log_text.append(f"[{ts}] [{axis}] [{direction}] {text}")
+        # Auto-truncate to prevent memory bloat
+        if self._serial_log_text.document().blockCount() > 5000:
+            cursor = self._serial_log_text.textCursor()
+            cursor.movePosition(cursor.Start)
+            cursor.movePosition(cursor.Down, cursor.KeepAnchor, 500)
+            cursor.removeSelectedText()
 
     # -----------------------------------------------------------------------
     # Page 3 (new): Vector field calculator
@@ -1043,6 +1015,7 @@ class MagnetFieldControlGUI(QMainWindow):
         layout.addWidget(title)
 
         desc = QLabel("球坐标 (B, θ, φ) ↔ 笛卡尔 (Bx, By, Bz) 转换。物理学约定: θ 从 Z 轴量起。\nSpherical ↔ Cartesian conversion. Physics convention: θ measured from Z-axis.")
+        desc.setWordWrap(True)
         desc.setStyleSheet("color: #555; padding: 4px 0;")
         layout.addWidget(desc)
 
@@ -1125,7 +1098,7 @@ class MagnetFieldControlGUI(QMainWindow):
             self._vf_cart_labels[axis] = lbl
             self._vf_cart_labels[f"{axis}_ut"] = lbl_ut
 
-        fill_btn = QPushButton("填入控制面板 / Apply to Manual")
+        fill_btn = QPushButton("填入控制面板\nApply to Manual")
         fill_btn.setObjectName("primaryBtn")
         fill_btn.clicked.connect(self._vf_fill_to_manual)
         cg.addWidget(fill_btn, 3, 0, 1, 4)
@@ -1145,7 +1118,7 @@ class MagnetFieldControlGUI(QMainWindow):
                 self._vf_rev_edits: Dict[str, QLineEdit] = {}
             self._vf_rev_edits[axis] = rev_edit
 
-        rev_btn = QPushButton("计算球坐标 / Calculate Spherical")
+        rev_btn = QPushButton("计算球坐标\nCalculate Spherical")
         rev_btn.clicked.connect(self._vf_reverse_calc)
         rg.addWidget(rev_btn, 1, 0, 1, 6)
 
@@ -1172,8 +1145,8 @@ class MagnetFieldControlGUI(QMainWindow):
         param_layout = QVBoxLayout(param_group)
         self._field_param_table = QTableWidget(3, 9)
         self._field_param_table.setHorizontalHeaderLabels([
-            "轴 / Axis", "C nT/mA", "零偏 / Offset mA", "目标复现 / Target mA", "回读总 / Readback mA",
-            "估算复现 / Est. mA", "目标 / Target nT", "估算 / Est. nT", "余量 / Margin mA",
+            "轴\nAxis", "C\nnT/mA", "零偏\nOffset", "目标复现\nTarget", "回读总\nReadback",
+            "估算复现\nEst.Recur", "目标磁场\nTarget nT", "估算磁场\nEst. nT", "余量\nMargin",
         ])
         self._field_param_table.verticalHeader().setVisible(False)
         self._field_param_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
@@ -1203,8 +1176,8 @@ class MagnetFieldControlGUI(QMainWindow):
             combo.addItems(ports)
             if current in ports:
                 combo.setCurrentText(current)
-            elif ports:
-                combo.setCurrentText(ports[0])
+            else:
+                combo.setCurrentText("")
         self._log(f"扫描到 {len(ports)} 个串口 / Found {len(ports)} port(s): {', '.join(ports) if ports else '无 / none'}")
 
     def _auto_detect_devices(self) -> None:
@@ -1219,30 +1192,36 @@ class MagnetFieldControlGUI(QMainWindow):
             )
             self._log("自动检测: 未找到设备 / No devices found")
             return
-        # Populate combo boxes with detected ports
+        # Match devices to axes using stored IDN bindings
+        bindings = self._cfg.get("idn", {"X": "", "Y": "", "Z": ""})
+        matched = FieldController.match_devices_to_axes(devices, bindings)
+        # Populate combo boxes
         detected_ports = [d["port"] for d in devices]
+        unmatched_axes = []
         for axis in AXES:
             combo = self._conn_widgets[axis]["port"]
             combo.clear()
             combo.addItems(detected_ports)
-            if axis == "X" and len(detected_ports) >= 1:
-                combo.setCurrentText(detected_ports[0])
-            elif axis == "Y" and len(detected_ports) >= 2:
-                combo.setCurrentText(detected_ports[1])
-            elif axis == "Z" and len(detected_ports) >= 3:
-                combo.setCurrentText(detected_ports[2])
+            port = matched.get(axis)
+            if port:
+                combo.setCurrentText(port)
+            else:
+                combo.setCurrentText("")
+                unmatched_axes.append(axis)
         # Log results
         self._log(f"检测到 {len(devices)} 个设备 / Found {len(devices)} device(s):")
         for d in devices:
             self._log(f"  {d['port']}: {d['idn']}")
         # Show confirmation dialog
         detail = "\n".join(f"  {d['port']}: {d['idn']}" for d in devices)
-        QMessageBox.information(
-            self, "检测结果 / Detection Result",
-            f"检测到 {len(devices)} 个设备 / Found {len(devices)} device(s):\n\n{detail}\n\n"
-            "已自动填入串口下拉框，请确认轴向映射后点击连接。\n"
-            "Ports auto-filled. Verify axis mapping then connect."
-        )
+        msg = f"检测到 {len(devices)} 个设备 / Found {len(devices)} device(s):\n\n{detail}\n\n"
+        if unmatched_axes:
+            msg += f"以下轴未匹配到绑定设备，请手动选择: {', '.join(unmatched_axes)}\n"
+            msg += f"Unmatched axes (no binding found): {', '.join(unmatched_axes)}\n"
+        else:
+            msg += "已按设备身份自动匹配轴向。\nAxes matched by device identity.\n"
+        msg += "\n请确认轴向映射后点击连接。\nVerify axis mapping then connect."
+        QMessageBox.information(self, "检测结果 / Detection Result", msg)
 
     def _toggle_connect(self, axis: str) -> None:
         if self._fc.is_connected(axis):
@@ -1257,9 +1236,12 @@ class MagnetFieldControlGUI(QMainWindow):
         try:
             idn = self._fc.connect_axis(axis, port, baud)
             self._log(f"[{axis}] 已连接 / Connected {port}: {idn}")
-            # auto-save connection config
+            # auto-save connection config with device identity
             self._cfg["ports"][axis] = port  # type: ignore[index]
             self._cfg["baudrate"] = baud
+            if "idn" not in self._cfg:
+                self._cfg["idn"] = {"X": "", "Y": "", "Z": ""}
+            self._cfg["idn"][axis] = idn  # type: ignore[index]
             save_config(self._cfg)
         except Exception as exc:
             QMessageBox.critical(
@@ -1300,6 +1282,17 @@ class MagnetFieldControlGUI(QMainWindow):
                 self._axis_leds[axis].style().unpolish(self._axis_leds[axis])
                 self._axis_leds[axis].style().polish(self._axis_leds[axis])
         self._log("紧急停止: 所有输出已关闭 / E-Stop: all outputs OFF")
+        QTimer.singleShot(500, self._verify_estop)
+
+    def _verify_estop(self) -> None:
+        results = self._fc.verify_emergency_stop()
+        all_ok = True
+        for axis, info in results.items():
+            if not info.get("ok", False):
+                all_ok = False
+                self._log(f"[警告] E-Stop 后 {axis} 轴输出未关闭! output_on={info.get('output_on')}, current={info.get('current_mA', -1):.2f} mA")
+        if all_ok:
+            self._log("E-Stop verified: all outputs OFF")
 
     # -----------------------------------------------------------------------
     # Signal callbacks
@@ -1327,7 +1320,7 @@ class MagnetFieldControlGUI(QMainWindow):
         led.setProperty("on", "true" if connected else "false")
         led.style().unpolish(led)
         led.style().polish(led)
-        btn.setText("断开 / Disconnect" if connected else "连接 / Connect")
+        btn.setText("断开\nDisconnect" if connected else "连接\nConnect")
         btn.setObjectName("dangerBtn" if connected else "primaryBtn")
         btn.style().unpolish(btn)
         btn.style().polish(btn)
@@ -1628,6 +1621,36 @@ class MagnetFieldControlGUI(QMainWindow):
             self._log(f"  [{axis}] {result}")
         self._log("=== 自检完成 / Self-Test Complete ===")
 
+    def _export_debug_package(self) -> None:
+        from app.debug_export import export_debug_package
+
+        snapshot = {
+            "timestamp": datetime.datetime.now().isoformat(),
+            "connected_axes": self._fc.connected_axes(),
+            "status": {a: self._fc.get_status(a) for a in AXES},
+            "config": self._cfg,
+        }
+        try:
+            output_dir = Path(self._cfg.get("data_save_dir", "./data"))
+            output_dir.mkdir(parents=True, exist_ok=True)
+            config_path = Path(__file__).resolve().parent.parent / "config.xml"
+            errors_dir = Path(__file__).resolve().parent.parent / "Errors"
+            presets_dir = Path(__file__).resolve().parent.parent / "presets"
+            zip_path = export_debug_package(
+                output_dir, config_path, errors_dir, output_dir, presets_dir, snapshot
+            )
+            self._log(f"诊断包已导出 / Debug package exported: {zip_path}")
+            QMessageBox.information(
+                self, "导出成功 / Export Success",
+                f"诊断包已保存到:\n{zip_path}\n\nDebug package saved to:\n{zip_path}"
+            )
+        except Exception as exc:
+            self._log(f"诊断包导出失败 / Debug export failed: {exc}")
+            QMessageBox.critical(
+                self, "导出失败 / Export Failed",
+                f"导出诊断包时出错:\n{exc}\n\nError exporting debug package:\n{exc}"
+            )
+
     # -----------------------------------------------------------------------
     # Sequence actions
     # -----------------------------------------------------------------------
@@ -1759,12 +1782,12 @@ class MagnetFieldControlGUI(QMainWindow):
     def _seq_pause(self) -> None:
         if self._seq_engine.is_paused:
             self._seq_engine.resume()
-            self._seq_pause_btn.setText("暂停 / Pause")
+            self._seq_pause_btn.setText("暂停\nPause")
             self._seq_status.setText("运行中 / Running")
             self._seq_status.setStyleSheet("font-weight: 700; color: #00a651;")
         elif self._seq_engine.is_running:
             self._seq_engine.pause()
-            self._seq_pause_btn.setText("继续 / Resume")
+            self._seq_pause_btn.setText("继续\nResume")
             self._seq_status.setText("已暂停 / Paused")
             self._seq_status.setStyleSheet("font-weight: 700; color: #f0a030;")
 
@@ -1784,7 +1807,7 @@ class MagnetFieldControlGUI(QMainWindow):
         self._seq_status.setText("已完成 / Completed")
         self._seq_status.setStyleSheet("font-weight: 700; color: #555;")
         self._status_seq.setText("序列 / Sequence: 空闲 / Idle")
-        self._seq_pause_btn.setText("暂停 / Pause")
+        self._seq_pause_btn.setText("暂停\nPause")
         self._log(f"序列 [{name}] 执行完毕 / Sequence finished")
 
     def _on_seq_progress(self, loop: int, step: int, total: int) -> None:
@@ -1857,7 +1880,7 @@ class MagnetFieldControlGUI(QMainWindow):
         self._record_progress.setValue(0)
         interval = int(self._record_interval_combo.currentText())
         self._record_timer.start(interval)
-        self._record_btn.setText("停止记录 / Stop Recording")
+        self._record_btn.setText("停止记录\nStop Recording")
         self._record_btn.setObjectName("dangerBtn")
         self._record_btn.style().unpolish(self._record_btn)
         self._record_btn.style().polish(self._record_btn)
@@ -1869,7 +1892,7 @@ class MagnetFieldControlGUI(QMainWindow):
         self._record_timer.stop()
         self._recorder.close()
         self._recording = False
-        self._record_btn.setText("开始记录 / Start Recording")
+        self._record_btn.setText("开始记录\nStart Recording")
         self._record_btn.setObjectName("successBtn")
         self._record_btn.style().unpolish(self._record_btn)
         self._record_btn.style().polish(self._record_btn)

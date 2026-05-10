@@ -400,7 +400,7 @@ class SequenceRecordingTests(unittest.TestCase):
 
 class ConfigTests(unittest.TestCase):
     def test_config_load_defaults_poll_interval_when_missing(self) -> None:
-        from app.gui import load_config
+        from app.config_io import load_config
 
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "config.xml"
@@ -421,7 +421,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg["poll_interval_ms"], 500)
 
     def test_config_save_and_reload_poll_interval(self) -> None:
-        from app.gui import load_config, save_config
+        from app.config_io import load_config, save_config
 
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "config.xml"
