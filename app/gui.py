@@ -30,6 +30,7 @@ from PyQt5.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QSlider,
     QSpinBox,
@@ -134,6 +135,14 @@ SIEMENS_STYLE = """
     }
     QPushButton#primaryBtn:hover { background-color: #0070b0; }
     QPushButton#primaryBtn:pressed { background-color: #005c8a; }
+    QPushButton#primaryBtn[checkable="true"] {
+        background-color: #b8b8b8; color: #2a2a2a; border: 1px solid #999;
+    }
+    QPushButton#primaryBtn[checkable="true"]:hover { background-color: #aaa; }
+    QPushButton#primaryBtn[checkable="true"]:checked {
+        background-color: #0080c8; color: #ffffff; border: 1px solid #006ba0;
+    }
+    QPushButton#primaryBtn[checkable="true"]:checked:hover { background-color: #0070b0; }
     QPushButton#dangerBtn {
         background-color: #e04040; color: #ffffff; border: 1px solid #c03030;
     }
@@ -142,6 +151,14 @@ SIEMENS_STYLE = """
         background-color: #00a651; color: #ffffff; border: 1px solid #008a44;
     }
     QPushButton#successBtn:hover { background-color: #009040; }
+    QPushButton#successBtn[checkable="true"] {
+        background-color: #b8b8b8; color: #2a2a2a; border: 1px solid #999;
+    }
+    QPushButton#successBtn[checkable="true"]:hover { background-color: #aaa; }
+    QPushButton#successBtn[checkable="true"]:checked {
+        background-color: #00a651; color: #ffffff; border: 1px solid #008a44;
+    }
+    QPushButton#successBtn[checkable="true"]:checked:hover { background-color: #009040; }
     QLineEdit, QComboBox {
         padding: 5px 7px; border: 1px solid #b0b0b0; border-radius: 3px;
         background-color: #ffffff; color: #1a1a1a;
@@ -236,10 +253,13 @@ class VectorFieldVizWidget(QWidget):
         max_component = max(1.0, *components)
 
         painter.setFont(QFont("Segoe UI", 9))
+        fm = painter.fontMetrics()
         painter.setPen(QColor("#0080c8"))
-        painter.drawText(12, 18, "目标场 / Target")
+        target_text = "目标场 / Target"
+        painter.drawText(12, 18, target_text)
         painter.setPen(QColor("#00a651"))
-        painter.drawText(100, 18, "回读估算 / Estimated")
+        est_x = 12 + fm.horizontalAdvance(target_text) + 20
+        painter.drawText(est_x, 18, "回读估算 / Estimated")
 
         for label, vcy, ax_name, ay_name in views:
             # axes
@@ -599,6 +619,7 @@ class MagnetFieldControlGUI(QMainWindow):
         zero_group = QGroupBox("步骤1: 零场校准 / Step 1: Zero Calibration")
         zg = QGridLayout(zero_group)
         self._zero_widgets: Dict[str, dict] = {}
+        # Per-axis: zero offset input + output toggle + lock zero toggle
         for row, axis in enumerate(AXES):
             zg.addWidget(QLabel(f"{axis}轴 零偏电流\nZero Offset:"), row, 0)
             zero_edit = QLineEdit(f"{self._cfg['zero_offset'][axis]:.5f}")  # type: ignore[index]
@@ -609,78 +630,121 @@ class MagnetFieldControlGUI(QMainWindow):
             set_btn = QPushButton("设置 / Set")
             set_btn.clicked.connect(lambda _, a=axis: self._on_set_zero(a))
             zg.addWidget(set_btn, row, 3)
-            self._zero_widgets[axis] = {"edit": zero_edit}
 
-        ctrl_row = QHBoxLayout()
-        out_all_btn = QPushButton("开启全部输出\nAll Output ON")
-        out_all_btn.setObjectName("successBtn")
-        out_all_btn.clicked.connect(self._all_output_on)
-        ctrl_row.addWidget(out_all_btn)
+            out_btn = QPushButton("输出\nOutput ON")
+            out_btn.setObjectName("successBtn")
+            out_btn.setCheckable(True)
+            out_btn.setMinimumWidth(90)
+            out_btn.toggled.connect(lambda checked, a=axis: self._toggle_axis_output(a, checked))
+            zg.addWidget(out_btn, row, 4)
 
-        lock_all_btn = QPushButton("锁定全部零场\nLock All Zero")
-        lock_all_btn.setObjectName("primaryBtn")
-        lock_all_btn.setCheckable(True)
-        lock_all_btn.toggled.connect(self._all_lock_zero)
-        ctrl_row.addWidget(lock_all_btn)
-        ctrl_row.addStretch()
+            lock_btn = QPushButton("锁定零场\nLock Zero")
+            lock_btn.setObjectName("primaryBtn")
+            lock_btn.setCheckable(True)
+            lock_btn.setMinimumWidth(90)
+            lock_btn.toggled.connect(lambda checked, a=axis: self._toggle_axis_lock_zero(a, checked))
+            zg.addWidget(lock_btn, row, 5)
 
-        # per-axis LED
-        for axis in AXES:
-            ctrl_row.addWidget(QLabel(f"{axis}:"))
             led = QLabel()
             led.setObjectName("statusLed")
             led.setProperty("on", "false")
-            ctrl_row.addWidget(led)
-            if not hasattr(self, "_axis_leds"):
-                self._axis_leds: Dict[str, QLabel] = {}
-            self._axis_leds[axis] = led
+            zg.addWidget(led, row, 6)
 
-        zg.addLayout(ctrl_row, len(AXES), 0, 1, 4)
+            self._zero_widgets[axis] = {"edit": zero_edit, "out_btn": out_btn, "lock_btn": lock_btn, "led": led}
+
+        # Global control buttons
+        ctrl_row = QHBoxLayout()
+
+        self._out_all_btn = QPushButton("开启全部输出\nAll Output ON")
+        self._out_all_btn.setObjectName("successBtn")
+        self._out_all_btn.setCheckable(True)
+        self._out_all_btn.toggled.connect(self._all_output_toggle)
+        ctrl_row.addWidget(self._out_all_btn)
+
+        self._lock_all_btn = QPushButton("锁定全部零场\nLock All Zero")
+        self._lock_all_btn.setObjectName("primaryBtn")
+        self._lock_all_btn.setCheckable(True)
+        self._lock_all_btn.toggled.connect(self._all_lock_zero)
+        ctrl_row.addWidget(self._lock_all_btn)
+
+        zero_field_btn = QPushButton("零场 / Zero")
+        zero_field_btn.clicked.connect(self._set_all_zero_field)
+        ctrl_row.addWidget(zero_field_btn)
+
+        ctrl_row.addStretch()
+
+        zg.addLayout(ctrl_row, len(AXES), 0, 1, 7)
         layout.addWidget(zero_group)
 
         # -- Step 2: Set field
         field_group = QGroupBox("步骤2: 复现磁场 / Step 2: Reproduce Field")
         fg = QGridLayout(field_group)
+        # Column headers
         fg.addWidget(QLabel(""), 0, 0)  # spacer
-        fg.addWidget(QLabel("目标磁场\nTarget (nT)"), 0, 1)
-        fg.addWidget(QLabel("复现电流\nRecur (mA)"), 0, 2)
-        fg.addWidget(QLabel("回读电流\nReadback (mA)"), 0, 3)
-        fg.addWidget(QLabel("估算磁场\nEstimated (nT)"), 0, 4)
-        fg.addWidget(QLabel(""), 0, 5)
+        fg.addWidget(QLabel("零偏电流\nOffset (mA)"), 0, 1)
+        fg.addWidget(QLabel("目标磁场\nTarget (nT)"), 0, 2)
+        fg.addWidget(QLabel("复现电流\nRecur (mA)"), 0, 3)
+        fg.addWidget(QLabel("复现回读\nEst.Recur (mA)"), 0, 4)
+        fg.addWidget(QLabel("总电流回读\nTotal (mA)"), 0, 5)
+        fg.addWidget(QLabel("估算磁场\nEst.Field (nT)"), 0, 6)
+        fg.addWidget(QLabel(""), 0, 7)
 
         self._field_widgets: Dict[str, dict] = {}
         for row, axis in enumerate(AXES, start=1):
             fg.addWidget(QLabel(f"{axis}轴:"), row, 0)
 
+            # Zero offset display (read-only)
+            zero_lbl = QLabel("---")
+            zero_lbl.setObjectName("axisData")
+            zero_lbl.setMinimumWidth(100)
+            fg.addWidget(zero_lbl, row, 1)
+
             mag_edit = QLineEdit("0.00")
             mag_edit.setValidator(QDoubleValidator(-9999999, 9999999, 2))
-            mag_edit.setMaximumWidth(140)
+            mag_edit.setMaximumWidth(120)
             mag_edit.textChanged.connect(self._update_negative_field_warning)
-            fg.addWidget(mag_edit, row, 1)
+            fg.addWidget(mag_edit, row, 2)
 
             curr_edit = QLineEdit("0.00000")
             curr_edit.setValidator(QDoubleValidator(-99999, 99999, 5))
-            curr_edit.setMaximumWidth(140)
-            fg.addWidget(curr_edit, row, 2)
+            curr_edit.setMaximumWidth(120)
+            fg.addWidget(curr_edit, row, 3)
+
+            est_recur_lbl = QLabel("---")
+            est_recur_lbl.setObjectName("axisData")
+            est_recur_lbl.setMinimumWidth(100)
+            fg.addWidget(est_recur_lbl, row, 4)
 
             meas_lbl = QLabel("---")
             meas_lbl.setObjectName("axisData")
-            meas_lbl.setMinimumWidth(140)
-            fg.addWidget(meas_lbl, row, 3)
+            meas_lbl.setMinimumWidth(120)
+            fg.addWidget(meas_lbl, row, 5)
 
             est_lbl = QLabel("---")
             est_lbl.setObjectName("axisData")
-            est_lbl.setMinimumWidth(140)
-            fg.addWidget(est_lbl, row, 4)
+            est_lbl.setMinimumWidth(120)
+            fg.addWidget(est_lbl, row, 6)
 
             set_btn = QPushButton("设置 / Set")
             set_btn.setObjectName("primaryBtn")
             set_btn.clicked.connect(lambda _, a=axis: self._on_set_field(a))
-            fg.addWidget(set_btn, row, 5)
+            fg.addWidget(set_btn, row, 7)
 
             self._field_widgets[axis] = {
-                "mag": mag_edit, "curr": curr_edit, "meas": meas_lbl, "est": est_lbl,
+                "zero": zero_lbl, "mag": mag_edit, "curr": curr_edit,
+                "est_recur": est_recur_lbl, "meas": meas_lbl, "est": est_lbl,
             }
+
+        # Column stretch: data columns get more space than labels/buttons
+        fg.setColumnStretch(0, 0)  # axis label
+        fg.setColumnStretch(1, 2)  # zero offset
+        fg.setColumnStretch(2, 2)  # target field
+        fg.setColumnStretch(3, 2)  # recur current
+        fg.setColumnStretch(4, 2)  # est. recur
+        fg.setColumnStretch(5, 3)  # total readback
+        fg.setColumnStretch(6, 3)  # est. field
+        fg.setColumnStretch(7, 0)  # set button
+        field_group.setMinimumHeight(280)
 
         # coil constants display
         cc_row = QHBoxLayout()
@@ -689,12 +753,12 @@ class MagnetFieldControlGUI(QMainWindow):
             cc = self._cfg["coil_constant"][axis]  # type: ignore[index]
             cc_row.addWidget(QLabel(f"{axis}={cc:.2f} nT/mA"))
         cc_row.addStretch()
-        fg.addLayout(cc_row, len(AXES) + 1, 0, 1, 6)
+        fg.addLayout(cc_row, len(AXES) + 1, 0, 1, 8)
 
         self._negative_field_warning = QLabel("")
         self._negative_field_warning.setStyleSheet("color: #b00020; font-weight: 700; padding: 4px 0;")
         self._negative_field_warning.setWordWrap(True)
-        fg.addWidget(self._negative_field_warning, len(AXES) + 2, 0, 1, 6)
+        fg.addWidget(self._negative_field_warning, len(AXES) + 2, 0, 1, 8)
 
         layout.addWidget(field_group)
 
@@ -722,13 +786,14 @@ class MagnetFieldControlGUI(QMainWindow):
 
         pg.addStretch()
 
-        zero_field_btn = QPushButton("零场 / Zero")
-        zero_field_btn.clicked.connect(self._set_all_zero_field)
-        pg.addWidget(zero_field_btn)
         layout.addWidget(preset_group)
 
         layout.addStretch()
-        return page
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        scroll.setWidget(page)
+        return scroll
 
     # -----------------------------------------------------------------------
     # Page 3: Sequence automation
@@ -1103,6 +1168,11 @@ class MagnetFieldControlGUI(QMainWindow):
         fill_btn.clicked.connect(self._vf_fill_to_manual)
         cg.addWidget(fill_btn, 3, 0, 1, 4)
 
+        cg.setColumnStretch(0, 0)  # label
+        cg.setColumnStretch(1, 1)  # nT value
+        cg.setColumnStretch(2, 0)  # label
+        cg.setColumnStretch(3, 1)  # μT value
+
         left_col.addWidget(cart_group)
 
         # Reverse: Cartesian → Spherical
@@ -1149,7 +1219,9 @@ class MagnetFieldControlGUI(QMainWindow):
             "估算复现\nEst.Recur", "目标磁场\nTarget nT", "估算磁场\nEst. nT", "余量\nMargin",
         ])
         self._field_param_table.verticalHeader().setVisible(False)
-        self._field_param_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        header = self._field_param_table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeToContents)
+        header.setMinimumSectionSize(50)
         self._field_param_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self._field_param_table.setMaximumHeight(150)
         param_layout.addWidget(self._field_param_table)
@@ -1159,7 +1231,11 @@ class MagnetFieldControlGUI(QMainWindow):
 
         layout.addLayout(main_row)
         self._refresh_field_visualization()
-        return page
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        scroll.setWidget(page)
+        return scroll
 
     # -----------------------------------------------------------------------
     # Connection actions
@@ -1197,6 +1273,7 @@ class MagnetFieldControlGUI(QMainWindow):
         matched = FieldController.match_devices_to_axes(devices, bindings)
         # Populate combo boxes
         detected_ports = [d["port"] for d in devices]
+        idn_by_port = {d["port"]: d["idn"] for d in devices}
         unmatched_axes = []
         for axis in AXES:
             combo = self._conn_widgets[axis]["port"]
@@ -1208,6 +1285,15 @@ class MagnetFieldControlGUI(QMainWindow):
             else:
                 combo.setCurrentText("")
                 unmatched_axes.append(axis)
+        # Save matched IDN bindings to config immediately
+        if "idn" not in self._cfg:
+            self._cfg["idn"] = {"X": "", "Y": "", "Z": ""}
+        for axis in AXES:
+            port = matched.get(axis)
+            if port and port in idn_by_port:
+                self._cfg["idn"][axis] = idn_by_port[port]  # type: ignore[index]
+                self._cfg["ports"][axis] = port  # type: ignore[index]
+        save_config(self._cfg)
         # Log results
         self._log(f"检测到 {len(devices)} 个设备 / Found {len(devices)} device(s):")
         for d in devices:
@@ -1277,10 +1363,7 @@ class MagnetFieldControlGUI(QMainWindow):
         if self._seq_engine.is_running:
             self._seq_engine.stop()
         for axis in AXES:
-            if axis in self._axis_leds:
-                self._axis_leds[axis].setProperty("on", "false")
-                self._axis_leds[axis].style().unpolish(self._axis_leds[axis])
-                self._axis_leds[axis].style().polish(self._axis_leds[axis])
+            self._sync_axis_button_states(axis)
         self._log("紧急停止: 所有输出已关闭 / E-Stop: all outputs OFF")
         QTimer.singleShot(500, self._verify_estop)
 
@@ -1307,10 +1390,10 @@ class MagnetFieldControlGUI(QMainWindow):
             f"{axis}: 总 {ma:.3f} mA / 复现 {self._format_optional(est_recur, 3)} mA / "
             f"B {self._format_optional(est_field, 1)} nT"
         )
-        # manual page meas display
-        if axis in self._field_widgets:
-            self._field_widgets[axis]["meas"].setText(f"{ma:.5f}")
-            self._field_widgets[axis]["est"].setText(self._format_optional(est_field, 2))
+        # update all Step 2 fields
+        self._update_step2_fields(axis, status)
+        # sync per-axis toggle button states
+        self._sync_axis_button_states(axis)
         self._refresh_field_visualization()
 
     def _on_connection_changed(self, axis: str, connected: bool) -> None:
@@ -1338,6 +1421,7 @@ class MagnetFieldControlGUI(QMainWindow):
                 "background-color: #e8e8e8; border: 1px solid #c0c0c0;"
             )
         self._update_status_conn()
+        self._sync_axis_button_states(axis)
         self._refresh_field_visualization()
 
     def _on_error(self, axis: str, msg: str) -> None:
@@ -1448,6 +1532,9 @@ class MagnetFieldControlGUI(QMainWindow):
         if not self._fc.set_zero_offset(axis, ma):
             return
         self._cfg["zero_offset"][axis] = ma  # type: ignore[index]
+        # Update Step 2 zero offset display immediately
+        if hasattr(self, "_field_widgets") and axis in self._field_widgets:
+            self._field_widgets[axis]["zero"].setText(f"{ma:.5f}")
         self._log(f"[{axis}] 设置零偏电流 / Zero offset set: {ma:.5f} mA")
         self._refresh_field_visualization()
 
@@ -1466,21 +1553,76 @@ class MagnetFieldControlGUI(QMainWindow):
         self._log(f"[{axis}] 设置磁场 / Field set: {nT:.2f} nT → {ma:.5f} mA")
         self._refresh_field_visualization()
 
-    def _all_output_on(self) -> None:
+    def _update_toggle_button(self, btn: QPushButton, on: bool, on_text: str, off_text: str) -> None:
+        btn.blockSignals(True)
+        btn.setChecked(on)
+        btn.blockSignals(False)
+        btn.setText(on_text if on else off_text)
+        btn.style().unpolish(btn)
+        btn.style().polish(btn)
+
+    def _sync_axis_button_states(self, axis: str) -> None:
+        if not hasattr(self, "_zero_widgets") or axis not in self._zero_widgets:
+            return
+        w = self._zero_widgets[axis]
+        out_on = self._fc.get_output_on(axis)
+        lock_on = self._fc.get_lock_zero(axis)
+        self._update_toggle_button(w["out_btn"], out_on,
+                                   "关闭输出\nOutput OFF", "输出\nOutput ON")
+        self._update_toggle_button(w["lock_btn"], lock_on,
+                                   "解锁零场\nUnlock Zero", "锁定零场\nLock Zero")
+        w["led"].setProperty("on", "true" if out_on else "false")
+        w["led"].style().unpolish(w["led"])
+        w["led"].style().polish(w["led"])
+
+    def _toggle_axis_output(self, axis: str, on: bool) -> None:
+        if not self._fc.is_connected(axis):
+            self._sync_axis_button_states(axis)
+            return
+        if self._fc.set_output(axis, on):
+            state = "开启" if on else "关闭"
+            self._log(f"[{axis}] 输出已{state} / Output {'ON' if on else 'OFF'}")
+        self._sync_axis_button_states(axis)
+        self._refresh_field_visualization()
+
+    def _toggle_axis_lock_zero(self, axis: str, locked: bool) -> None:
+        if self._fc.lock_zero(axis, locked):
+            state = "锁定" if locked else "解锁"
+            self._log(f"[{axis}] 零场已{state} / Zero {'locked' if locked else 'unlocked'}")
+        self._sync_axis_button_states(axis)
+        # Update Step 2 estimated fields immediately
+        status = self._fc.get_status(axis)
+        self._update_step2_fields(axis, status)
+        self._refresh_field_visualization()
+
+    def _all_output_toggle(self, on: bool) -> None:
         for axis in AXES:
             if self._fc.is_connected(axis):
-                self._fc.set_output(axis, True)
-                self._axis_leds[axis].setProperty("on", "true")
-                self._axis_leds[axis].style().unpolish(self._axis_leds[axis])
-                self._axis_leds[axis].style().polish(self._axis_leds[axis])
-        self._log("全部输出已开启 / All outputs ON")
+                self._fc.set_output(axis, on)
+                self._sync_axis_button_states(axis)
+                status = self._fc.get_status(axis)
+                self._update_step2_fields(axis, status)
+        state = "开启" if on else "关闭"
+        self._log(f"全部输出已{state} / All outputs {'ON' if on else 'OFF'}")
         self._refresh_field_visualization()
 
     def _all_lock_zero(self, checked: bool) -> None:
         for axis in AXES:
             self._fc.lock_zero(axis, checked)
+            self._sync_axis_button_states(axis)
+            status = self._fc.get_status(axis)
+            self._update_step2_fields(axis, status)
         self._log(f"全部零场{'锁定' if checked else '解锁'} / All zero {'locked' if checked else 'unlocked'}")
         self._refresh_field_visualization()
+
+    def _update_step2_fields(self, axis: str, status: dict) -> None:
+        if not hasattr(self, "_field_widgets") or axis not in self._field_widgets:
+            return
+        w = self._field_widgets[axis]
+        w["zero"].setText(f"{status['zero_offset_mA']:.5f}")
+        w["est_recur"].setText(self._format_optional(status["estimated_recur_current_mA"], 5))
+        w["meas"].setText(f"{status['current_mA']:.5f}")
+        w["est"].setText(self._format_optional(status["estimated_field_nT"], 2))
 
     def _set_all_zero_field(self) -> None:
         for axis in AXES:

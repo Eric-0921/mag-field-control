@@ -1,12 +1,12 @@
 <?xml version='1.0' encoding='utf-8'?>
 <Root>
   <Commports>
-    <PortX Port="COM15" BaudRate="9600" Idn="" />
-    <PortY Port="COM16" BaudRate="9600" Idn="" />
-    <PortZ Port="COM17" BaudRate="9600" Idn="" />
+    <PortX Port="COM4" BaudRate="9600" Idn="MAYNUO,M8812,080020960220402020,V2.7" />
+    <PortY Port="COM6" BaudRate="9600" Idn="MAYNUO,M8812,080020960220402022,V2.7" />
+    <PortZ Port="COM3" BaudRate="9600" Idn="MAYNUO,M8812,080020960220402003,V2.7" />
   </Commports>
   <DataSaveDir>./data</DataSaveDir>
   <PollIntervalMs>500</PollIntervalMs>
   <CoilConstant X="143.26" Y="141.77" Z="156.15" />
-  <ZeroOffset X="0.00000" Y="0.00000" Z="0.00000" />
+  <ZeroOffset X="10.00000" Y="0.00000" Z="10.00000" />
 </Root>
