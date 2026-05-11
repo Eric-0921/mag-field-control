@@ -440,5 +440,29 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(loaded["poll_interval_ms"], 1000)
 
 
+class KeyboardShortcutTests(unittest.TestCase):
+    def test_keyboard_shortcuts_are_unique(self) -> None:
+        from app.keyboard_shortcuts import duplicate_shortcuts
+
+        self.assertEqual(duplicate_shortcuts(), {})
+
+    def test_required_keyboard_shortcuts_are_declared(self) -> None:
+        from app.keyboard_shortcuts import shortcut_for
+
+        expected = {
+            "scan_ports": "F5",
+            "auto_detect": "Ctrl+D",
+            "save_config": "Ctrl+S",
+            "connect_all": "Ctrl+Alt+C",
+            "disconnect_all": "Ctrl+Alt+X",
+            "estop": "Ctrl+Alt+E",
+            "clear_log": "Ctrl+L",
+            "submit_page": "Ctrl+Enter",
+            "seq_start": "Ctrl+Alt+R",
+            "seq_stop": "Ctrl+Alt+T",
+        }
+        self.assertEqual({action: shortcut_for(action) for action in expected}, expected)
+
+
 if __name__ == "__main__":
     unittest.main()
